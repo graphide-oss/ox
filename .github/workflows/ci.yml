@@ -107,6 +107,8 @@ jobs:
               ;;
             pet:full)
               extra="--sub-split ./internal/pet=2"
+              export GOGC=1000
+              export GOMEMLIMIT=16GiB
               ;;
             heavy:fast)
               extra="--sub-split ./internal/daemon=4"
