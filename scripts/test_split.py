@@ -65,7 +65,8 @@ def parse_list_output(text: str) -> list[str]:
     return names
 
 
-def plan(names: list[str], weights: dict[str, float], shards: int, default_seconds: float = DEFAULT_SECONDS) -> list[list[str]]:
+def plan(names: list[str], weights: dict[str, float], shards: int, default_seconds: float = DEFAULT_SECONDS,
+         check_argv_limit: bool = True) -> list[list[str]]:
     """Cut the package's run order into contiguous shards of about equal time.
 
     Contiguous, not interleaved: each shard is a consecutive slice of the order
@@ -87,9 +88,10 @@ def plan(names: list[str], weights: dict[str, float], shards: int, default_secon
 
     if [name for shard in lists for name in shard] != names:
         raise AssertionError("shard plan dropped, duplicated, or reordered a test")
-    for position, shard in enumerate(lists):
-        if len(run_pattern(shard).encode()) > MAX_RUN_BYTES:
-            raise ValueError(f"shard {position} -run pattern exceeds {MAX_RUN_BYTES} bytes; raise the shard count")
+    if check_argv_limit:
+        for position, shard in enumerate(lists):
+            if len(run_pattern(shard).encode()) > MAX_RUN_BYTES:
+                raise ValueError(f"shard {position} -run pattern exceeds {MAX_RUN_BYTES} bytes; raise the shard count")
     return lists
 
 
@@ -617,7 +619,8 @@ def build_jobs(layout: Layout, only: str | None, go: list[str], gotestsum: list[
         else:
             binary, pkg_dir = None, None
             names = tag_only_tests(go, tag_only, import_path, context) if tag_only else list_tests(go, go_flags, package)
-        shards = plan(names, known.tests, count, known.default_seconds)
+        shards = plan(names, known.tests, count, known.default_seconds,
+                      check_argv_limit=not (use_binary and sub_shards > 1))
         for index in slots:
             slot = layout.split_slot(package, index)
             if index >= len(shards):
@@ -683,13 +686,13 @@ def run(args: argparse.Namespace) -> int:
     weights = load_weights(Path(args.weights) if args.weights else None)
     cover = args.coverprofile is not None
     sub_splits: dict[str, int] = {}
-    for spec in args.sub_split:
+    for spec in getattr(args, "sub_split", None) or []:
         pkg, _, cnt = spec.partition("=")
         if not pkg or int(cnt) < 1:
             raise ValueError(f"bad --sub-split {spec!r}; want PKG=N")
         sub_splits[pkg] = int(cnt)
     jobs = build_jobs(layout, args.only, go, gotestsum, list(args.go_flags), args.packages, weights, work_dir, cover,
-                      args.tag_only, sub_shards=args.sub_shards, sub_splits=sub_splits)
+                      args.tag_only, sub_shards=getattr(args, "sub_shards", 1), sub_splits=sub_splits)
     if args.require_tests and not jobs:
         print(f"test-split: slot {args.only or '(all)'} planned no tests; refusing to pass on nothing", file=sys.stderr)
         return 1

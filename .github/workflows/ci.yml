@@ -101,7 +101,7 @@ jobs:
               extra="--sub-shards 8"
               ;;
             heavy:full)
-              extra="--sub-split ./internal/daemon=8 --sub-split ./internal/daemon/agentwork=4 --sub-split ./internal/pet=4 --sub-split ./internal/gitutil=3"
+              extra="--sub-split ./internal/daemon=8 --sub-split ./internal/daemon/agentwork=4 --sub-split ./internal/pet=2 --sub-split ./internal/gitutil=3"
               ;;
             heavy:fast)
               extra="--sub-split ./internal/daemon=4"
@@ -549,6 +549,11 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-test-
             go-${{ runner.os }}-
+
+      - name: Configure git identity for tests
+        run: |
+          git config --global user.email "ci@sageox.ai"
+          git config --global user.name "CI"
 
       - name: Check, test and pack the package
         run: make plan-review-check
