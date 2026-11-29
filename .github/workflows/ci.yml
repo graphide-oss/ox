@@ -69,7 +69,15 @@ jobs:
           go-version-file: 'go.mod'
           cache: false
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Check warm Go cache
+        id: go-cache
+        run: |
+          if [ -n "${GOCACHEPROG:-}" ] && [ -d "$HOME/go/pkg/mod/cache" ]; then
+            echo "warm=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.go-cache.outputs.warm != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
@@ -106,7 +114,7 @@ jobs:
               extra="--sub-split ./internal/daemon=8 --sub-split ./internal/daemon/agentwork=4 --sub-split ./internal/gitutil=3"
               ;;
             pet:full)
-              extra="--sub-split ./internal/pet=2"
+              extra="--sub-split ./internal/pet=4"
               export GOGC=1000
               export GOMEMLIMIT=16GiB
               ;;
@@ -194,7 +202,15 @@ jobs:
           go-version-file: 'go.mod'
           cache: false
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Check warm Go cache
+        id: go-cache
+        run: |
+          if [ -n "${GOCACHEPROG:-}" ] && [ -d "$HOME/go/pkg/mod/cache" ]; then
+            echo "warm=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.go-cache.outputs.warm != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
@@ -319,7 +335,15 @@ jobs:
           go-version-file: 'go.mod'
           cache: false
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Check warm Go cache
+        id: go-cache
+        run: |
+          if [ -n "${GOCACHEPROG:-}" ] && [ -d "$HOME/go/pkg/mod/cache" ]; then
+            echo "warm=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.go-cache.outputs.warm != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
@@ -366,7 +390,15 @@ jobs:
           go-version-file: 'go.mod'
           cache: false
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Check warm Go cache
+        id: go-cache
+        run: |
+          if [ -n "${GOCACHEPROG:-}" ] && [ -d "$HOME/go/pkg/mod/cache" ]; then
+            echo "warm=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.go-cache.outputs.warm != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
@@ -489,7 +521,15 @@ jobs:
           go-version-file: 'go.mod'
           cache: false
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Check warm Go cache
+        id: go-cache
+        run: |
+          if [ -n "${GOCACHEPROG:-}" ] && [ -d "$HOME/go/pkg/mod/cache" ]; then
+            echo "warm=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.go-cache.outputs.warm != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
@@ -547,7 +587,15 @@ jobs:
           go-version-file: 'go.mod'
           cache: false
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Check warm Go cache
+        id: go-cache
+        run: |
+          if [ -n "${GOCACHEPROG:-}" ] && [ -d "$HOME/go/pkg/mod/cache" ]; then
+            echo "warm=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.go-cache.outputs.warm != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
