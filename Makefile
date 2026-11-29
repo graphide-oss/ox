@@ -362,7 +362,8 @@ test-all: check-test-tiers test-public-modules ## Run all unit tests including e
 # with `scripts/test_split.py update-weights`; the fast tier (the PR gate) has
 # its own layout and weights file, refreshed from a fast run's artifacts.
 TEST_SPLIT_LAYOUT := --split ./cmd/ox=2 \
-	--group heavy=./internal/daemon,./internal/daemon/agentwork,./internal/ledger,./internal/pet,./internal/gitutil
+	--group heavy=./internal/daemon,./internal/daemon/agentwork,./internal/ledger,./internal/gitutil \
+	--group pet=./internal/pet
 TEST_SPLIT_WEIGHTS := .config/test-split-weights.json
 # internal/plan and internal/session are the fast tier's longest packages and
 # run last in `rest`'s alphabetical order, so they ride with `heavy`.

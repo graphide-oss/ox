@@ -325,7 +325,8 @@ class Job:
     def start(self) -> None:
         self.handle = self.log.open("w", encoding="utf-8")
         self.started = time.monotonic()
-        self.process = subprocess.Popen(self.command, stdout=self.handle, stderr=subprocess.STDOUT, cwd=self.cwd)
+        env = {**os.environ, "PWD": str(self.cwd)} if self.cwd is not None else None
+        self.process = subprocess.Popen(self.command, stdout=self.handle, stderr=subprocess.STDOUT, cwd=self.cwd, env=env)
         print(f"test-split: started {self.label}", flush=True)
 
 
@@ -404,9 +405,22 @@ def _list_binary_tests(binary: Path, package: str) -> list[str]:
     return names
 
 
+def _shard_binary(binary: Path, work_dir: Path, slug: str) -> Path:
+    """Hardlink a compiled test binary to a per-shard path so os.Executable() is unique."""
+    target = (work_dir / f"{slug}.bin").resolve()
+    if target.exists():
+        target.unlink()
+    os.link(binary.resolve(), target)
+    return target
+
+
 def gotestsum_binary_command(gotestsum: list[str], job_paths: Job, go: list[str], import_path: str, binary: Path,
                              go_flags: list[str], run_pat: str, cover: bool = True) -> list[str]:
-    """Run one sub-shard of a precompiled test binary through test2json + gotestsum."""
+    """Run one sub-shard of a precompiled test binary through test2json + gotestsum.
+
+    `go tool test2json` ignores SIGINT so it can flush JSON on Ctrl-C; reset SIGINT
+    to SIG_DFL right before exec'ing the test binary so signal-handling tests receive it.
+    """
     return [
         *gotestsum,
         "--junitfile", str(job_paths.junit.resolve()),
@@ -414,6 +428,8 @@ def gotestsum_binary_command(gotestsum: list[str], job_paths: Job, go: list[str]
         "--raw-command",
         "--",
         *go, "tool", "test2json", "-t", "-p", import_path,
+        sys.executable, "-c",
+        "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])",
         str(binary.resolve()),
         *_binary_test_flags(go_flags, job_paths.cover.resolve() if cover else None, run_pat),
     ]
@@ -592,9 +608,10 @@ def build_jobs(layout: Layout, only: str | None, go: list[str], gotestsum: list[
                 slug_base = pkg.strip("./").replace("/", "-")
                 for idx, shard in enumerate(shards):
                     slug = f"{name}-{slug_base}-{idx + 1}"
+                    shard_bin = _shard_binary(binary, work_dir, slug)
                     job = Job(f"{slug} ({pkg} {idx + 1}/{len(shards)}, {len(shard)} tests)", work_dir, slug,
                               cwd=pkg_dir, weight=shard_weight(shard, known))
-                    job.command = gotestsum_binary_command(gotestsum, job, go, imp, binary, go_flags, run_pattern(shard), cover)
+                    job.command = gotestsum_binary_command(gotestsum, job, go, imp, shard_bin, go_flags, run_pattern(shard), cover)
                     jobs.append(job)
         if plain_in_group:
             job = Job(f"{name} ({', '.join(plain_in_group)})", work_dir, name)
@@ -630,9 +647,10 @@ def build_jobs(layout: Layout, only: str | None, go: list[str], gotestsum: list[
                 sub = plan(shards[index], known.tests, sub_shards, known.default_seconds)
                 for s_idx, piece in enumerate(sub):
                     slug = f"{slot}-s{s_idx + 1}"
+                    shard_bin = _shard_binary(binary, work_dir, slug)
                     job = Job(f"{slug} ({package} {index + 1}/{len(shards)}.{s_idx + 1}/{len(sub)}, {len(piece)} tests)",
                               work_dir, slug, cwd=pkg_dir, weight=shard_weight(piece, known))
-                    job.command = gotestsum_binary_command(gotestsum, job, go, import_path, binary, go_flags, run_pattern(piece), cover)
+                    job.command = gotestsum_binary_command(gotestsum, job, go, import_path, shard_bin, go_flags, run_pattern(piece), cover)
                     jobs.append(job)
             elif use_binary:
                 job = Job(f"{slot} ({package} slice {index + 1}/{len(shards)}, {len(shards[index])} tests)",

@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slot: ${{ fromJSON((github.event_name == 'push' || startsWith(github.head_ref, 'trunk-merge/')) && '["rest", "heavy", "ox-1", "ox-2"]' || '["rest", "heavy", "ox-1", "ox-2"]') }}
+        slot: ${{ fromJSON((github.event_name == 'push' || startsWith(github.head_ref, 'trunk-merge/')) && '["rest", "heavy", "pet", "ox-1", "ox-2"]' || '["rest", "heavy", "ox-1", "ox-2"]') }}
     name: unit (${{ matrix.slot }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,13 +95,16 @@ jobs:
           extra=""
           case "${{ matrix.slot }}:$TIER" in
             ox-*:full)
-              extra="--sub-shards 10"
+              extra="--sub-shards 12"
               ;;
             ox-*:fast)
               extra="--sub-shards 8"
               ;;
             heavy:full)
-              extra="--sub-split ./internal/daemon=8 --sub-split ./internal/daemon/agentwork=4 --sub-split ./internal/pet=2 --sub-split ./internal/gitutil=3"
+              extra="--sub-split ./internal/daemon=8 --sub-split ./internal/daemon/agentwork=4 --sub-split ./internal/gitutil=3"
+              ;;
+            pet:full)
+              extra="--sub-split ./internal/pet=2"
               ;;
             heavy:fast)
               extra="--sub-split ./internal/daemon=4"
