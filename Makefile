@@ -361,13 +361,13 @@ test-all: check-test-tiers test-public-modules ## Run all unit tests including e
 # Refresh .config/test-split-weights.json from CI test-timing-events artifacts
 # with `scripts/test_split.py update-weights`; the fast tier (the PR gate) has
 # its own layout and weights file, refreshed from a fast run's artifacts.
-TEST_SPLIT_LAYOUT := --split ./cmd/ox=4 --split ./internal/daemon=2 \
-	--group heavy=./internal/daemon/agentwork,./internal/ledger
+TEST_SPLIT_LAYOUT := --split ./cmd/ox=2 \
+	--group heavy=./internal/daemon,./internal/daemon/agentwork,./internal/ledger,./internal/pet,./internal/gitutil
 TEST_SPLIT_WEIGHTS := .config/test-split-weights.json
 # internal/plan and internal/session are the fast tier's longest packages and
 # run last in `rest`'s alphabetical order, so they ride with `heavy`.
-FAST_SPLIT_LAYOUT := --split ./cmd/ox=5 --split ./internal/daemon=2 \
-	--group heavy=./internal/daemon/agentwork,./internal/ledger,./internal/plan,./internal/session
+FAST_SPLIT_LAYOUT := --split ./cmd/ox=2 \
+	--group heavy=./internal/daemon,./internal/daemon/agentwork,./internal/ledger,./internal/plan,./internal/session
 test-fast-split-slots test-fast-split-slot: TEST_SPLIT_LAYOUT := $(FAST_SPLIT_LAYOUT)
 test-fast-split-slot: TEST_SPLIT_WEIGHTS := .config/test-split-weights-fast.json
 TEST_SPLIT_ONLY ?=
@@ -422,12 +422,15 @@ coverage-merge-unit: ## Merge one coverage part per slot ($(TEST_SPLIT_PARTS)) i
 # race-instrumented recompiling; a drifted flag here only costs cache hits.
 warm-test-cache: build-cover ## Compile the full, acceptance, and twin test binaries into the Go build cache
 	@# testguard.BuildOxBinary: about 18 cmd/ox tests build a plain ox this way.
-	@CGO_ENABLED=0 $(GO) build -o /dev/null ./cmd/ox
-	@$(GO) test $(FULL_TEST_FLAGS) -covermode=atomic -run '^$$' ./... >/dev/null
-	@$(GO) test -tags=integration -race -covermode=atomic -run '^$$' ./cmd/ox >/dev/null
-	@$(GO) test -tags=slow -race -covermode=atomic -run '^$$' ./cmd/ox >/dev/null
-	@$(GO) test -tags=ledger_twin -run '^$$' ./tests/ledger_twin/... >/dev/null
-	@$(GO) test -tags=kb_twin -run '^$$' ./tests/kb_twin/... >/dev/null
+	@set -e; \
+	  CGO_ENABLED=0 $(GO) build -o /dev/null ./cmd/ox & p1=$$!; \
+	  $(GO) test $(FULL_TEST_FLAGS) -covermode=atomic -run '^$$' ./... >/dev/null & p2=$$!; \
+	  $(GO) test -tags=integration -race -covermode=atomic -run '^$$' ./cmd/ox >/dev/null & p3=$$!; \
+	  $(GO) test -tags=slow -race -covermode=atomic -run '^$$' ./cmd/ox >/dev/null & p4=$$!; \
+	  $(GO) test -tags=browser -run '^$$' ./cmd/ox >/dev/null & p5=$$!; \
+	  $(GO) test -tags=ledger_twin -run '^$$' ./tests/ledger_twin/... >/dev/null & p6=$$!; \
+	  $(GO) test -tags=kb_twin -run '^$$' ./tests/kb_twin/... >/dev/null & p7=$$!; \
+	  for p in $$p1 $$p2 $$p3 $$p4 $$p5 $$p6 $$p7; do wait $$p; done
 
 test-calm: check-test-tiers test-public-modules ## Run the full test tier at reduced concurrency (shared or already-loaded machine)
 	@# The tier contract's -p 8 -parallel 32 assumes the runner owns the machine.
@@ -725,7 +728,7 @@ test-digital-twin: test-cloud-api-twin test-ledger-twin test-kb-twin ## Determin
 test-digital-twin-cover: ## Run every deterministic twin with distinct mergeable coverage profiles
 	@rm -rf $(COVERDIR)/twins
 	@mkdir -p $(COVERDIR)/twins
-	@$(MAKE) --no-print-directory test-digital-twin "TWIN_COVER_DIR=$(COVERDIR)/twins"
+	@$(MAKE) -j 3 --no-print-directory test-digital-twin "TWIN_COVER_DIR=$(COVERDIR)/twins"
 	@for profile in cloud ledger kb; do \
 	  test -s $(COVERDIR)/twins/$$profile.out || { echo "ERROR: $$profile twin produced no coverage profile"; exit 1; }; \
 	 done

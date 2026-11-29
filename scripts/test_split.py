@@ -36,6 +36,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 DEFAULT_SECONDS = 0.05
@@ -103,7 +104,7 @@ def _pieces(cost: list[float], capacity: float) -> int:
 
 def _min_max_capacity(cost: list[float], shards: int) -> float:
     """Smallest per-shard total that fits the order into `shards` slices."""
-    low, high = max(cost, default=0.0), sum(cost)
+    low, high = 0.0, sum(cost)
     for _ in range(60):
         middle = (low + high) / 2
         if _pieces(cost, middle) <= shards:
@@ -304,7 +305,7 @@ def executed_tests(path: Path) -> tuple[dict[str, set[str]], int]:
 
 
 class Job:
-    def __init__(self, label: str, work_dir: Path, slug: str):
+    def __init__(self, label: str, work_dir: Path, slug: str, cwd: Path | None = None, weight: float = 0.0):
         self.label = label
         # import path -> tests that must report a result (tag-only mode)
         self.expected: dict[str, list[str]] = {}
@@ -313,6 +314,8 @@ class Job:
         self.timings = work_dir / f"{slug}.timings.json"
         self.log = work_dir / f"{slug}.log"
         self.command: list[str] = []
+        self.cwd = cwd
+        self.weight = weight
         self.process: subprocess.Popen | None = None
         self.started = 0.0
         self.handle = None
@@ -320,8 +323,98 @@ class Job:
     def start(self) -> None:
         self.handle = self.log.open("w", encoding="utf-8")
         self.started = time.monotonic()
-        self.process = subprocess.Popen(self.command, stdout=self.handle, stderr=subprocess.STDOUT)
+        self.process = subprocess.Popen(self.command, stdout=self.handle, stderr=subprocess.STDOUT, cwd=self.cwd)
         print(f"test-split: started {self.label}", flush=True)
+
+
+def _compile_flags(go_flags: list[str], cover: bool) -> list[str]:
+    """Extract build/instrumentation flags for `go test -c`."""
+    out: list[str] = []
+    has_cover = False
+    i = 0
+    while i < len(go_flags):
+        flag = go_flags[i]
+        if flag == "-race":
+            out.append(flag)
+        elif flag.startswith(("-tags=", "-covermode=", "-coverpkg=")):
+            out.append(flag)
+            if flag.startswith(("-covermode=", "-coverpkg=")):
+                has_cover = True
+        elif flag in ("-tags", "-covermode", "-coverpkg") and i + 1 < len(go_flags):
+            out.extend([flag, go_flags[i + 1]])
+            if flag in ("-covermode", "-coverpkg"):
+                has_cover = True
+            i += 1
+        elif flag == "-cover":
+            out.append(flag)
+            has_cover = True
+        i += 1
+    if cover and not has_cover:
+        out.append("-cover")
+    return out
+
+
+def _binary_test_flags(go_flags: list[str], cover_path: Path | None, run_pat: str) -> list[str]:
+    """Translate `go test` runtime flags to compiled test binary `-test.*` flags."""
+    out = ["-test.v=test2json"]
+    i = 0
+    while i < len(go_flags):
+        flag = go_flags[i]
+        if flag == "-short":
+            out.append("-test.short")
+        elif flag.startswith(("-count=", "-parallel=", "-timeout=")):
+            out.append("-test." + flag[1:])
+        elif flag in ("-count", "-parallel", "-timeout") and i + 1 < len(go_flags):
+            out.append(f"-test.{flag[1:]}={go_flags[i + 1]}")
+            i += 1
+        i += 1
+    if cover_path is not None:
+        out.append(f"-test.coverprofile={cover_path}")
+    out.append(f"-test.run={run_pat}")
+    return out
+
+
+def _package_dir(go: list[str], package: str, build_flags: list[str]) -> Path:
+    result = subprocess.run([*go, "list", *build_flags, "-f", "{{.Dir}}", package], check=True, text=True, capture_output=True)
+    return Path(result.stdout.strip())
+
+
+def _compile_test_binary(go: list[str], go_flags: list[str], package: str, destination: Path, cover: bool) -> tuple[Path, Path]:
+    """Compile a package's test binary once so sub-shards skip repeated relinking."""
+    build_flags = _compile_flags(go_flags, cover)
+    pkg_dir = _package_dir(go, package, build_context(go_flags))
+    binary = destination.resolve()
+    result = subprocess.run([*go, "test", "-c", *build_flags, "-o", str(binary), package], text=True, capture_output=True)
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise SystemExit(f"go test -c failed for {package}")
+    return binary, pkg_dir
+
+
+def _list_binary_tests(binary: Path, package: str) -> list[str]:
+    result = subprocess.run([str(binary), "-test.list", "."], text=True, capture_output=True)
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise SystemExit(f"{binary} -test.list failed for {package}")
+    names = parse_list_output(result.stdout)
+    if not names:
+        raise SystemExit(f"{binary} -test.list found no tests in {package}")
+    return names
+
+
+def gotestsum_binary_command(gotestsum: list[str], job_paths: Job, go: list[str], import_path: str, binary: Path,
+                             go_flags: list[str], run_pat: str, cover: bool = True) -> list[str]:
+    """Run one sub-shard of a precompiled test binary through test2json + gotestsum."""
+    return [
+        *gotestsum,
+        "--junitfile", str(job_paths.junit.resolve()),
+        "--jsonfile", str(job_paths.timings.resolve()),
+        "--raw-command",
+        "--",
+        *go, "tool", "test2json", "-t", "-p", import_path,
+        str(binary.resolve()),
+        *_binary_test_flags(go_flags, job_paths.cover.resolve() if cover else None, run_pat),
+    ]
 
 
 def gotestsum_command(gotestsum: list[str], job_paths: Job, go_flags: list[str], extra: list[str], packages: list[str],
@@ -436,7 +529,8 @@ class Layout:
 
 
 def build_jobs(layout: Layout, only: str | None, go: list[str], gotestsum: list[str], go_flags: list[str], packages: list[str], weights: dict[str, PackageWeights], work_dir: Path,
-               cover: bool = True, tag_only: str | None = None) -> list[Job]:
+               cover: bool = True, tag_only: str | None = None, sub_shards: int = 1,
+               sub_splits: dict[str, int] | None = None) -> list[Job]:
     """Plan the processes for every slot (or only one), each with its own artifact paths.
 
     tag_only restricts every package to the tests only its `-tags=<tag>` files
@@ -446,6 +540,7 @@ def build_jobs(layout: Layout, only: str | None, go: list[str], gotestsum: list[
         raise SystemExit(f"unknown slot {only!r}; slots are {layout.slots()}")
     wanted = lambda slot: only is None or only == slot  # noqa: E731
     jobs: list[Job] = []
+    sub_splits = sub_splits or {}
 
     # Package discovery sees the files the tier compiles: a package whose
     # every file sits behind the tag is invisible without it.
@@ -462,6 +557,9 @@ def build_jobs(layout: Layout, only: str | None, go: list[str], gotestsum: list[
         union = dict.fromkeys(name for names in job.expected.values() for name in names)
         return ["-run", run_pattern(list(union))]
 
+    def shard_weight(names: list[str], known: PackageWeights) -> float:
+        return sum(known.tests.get(n, known.default_seconds) for n in names)
+
     named = [package for package, _ in layout.splits] + [package for _, group in layout.groups for package in group]
     if wanted("rest"):
         excluded = set(go_list(go, named, context)) if named else set()
@@ -470,11 +568,36 @@ def build_jobs(layout: Layout, only: str | None, go: list[str], gotestsum: list[
         job.command = gotestsum_command(gotestsum, job, go_flags, whole_packages(job, rest), rest, cover)
         jobs.append(job)
     for name, group in layout.groups:
-        if wanted(name):
-            job = Job(f"{name} ({', '.join(group)})", work_dir, name)
-            # expectations key on import paths: go test reports events under them, not ./pkg
-            owed = go_list(go, group, context) if tag_only else group
-            job.command = gotestsum_command(gotestsum, job, go_flags, whole_packages(job, owed), group, cover)
+        if not wanted(name):
+            continue
+        split_in_group = [(pkg, sub_splits[pkg]) for pkg in group if tag_only is None and sub_splits.get(pkg, 1) > 1]
+        plain_in_group = [pkg for pkg in group if tag_only is not None or sub_splits.get(pkg, 1) <= 1]
+        if split_in_group:
+            # Compile all sub-split packages in parallel once, then fan out shards.
+            def _prep(item: tuple[str, int]) -> tuple[str, int, str, Path, Path]:
+                pkg, cnt = item
+                imp = go_list(go, [pkg], context)[0]
+                slug_base = pkg.strip("./").replace("/", "-")
+                binary, pkg_dir = _compile_test_binary(go, go_flags, pkg, work_dir / f"{slug_base}.test", cover)
+                return pkg, cnt, imp, binary, pkg_dir
+
+            with ThreadPoolExecutor(max_workers=min(len(split_in_group), 8)) as pool:
+                compiled = list(pool.map(_prep, split_in_group))
+            for pkg, cnt, imp, binary, pkg_dir in compiled:
+                known = weights.get(imp, PackageWeights())
+                names = _list_binary_tests(binary, pkg)
+                shards = plan(names, known.tests, cnt, known.default_seconds)
+                slug_base = pkg.strip("./").replace("/", "-")
+                for idx, shard in enumerate(shards):
+                    slug = f"{name}-{slug_base}-{idx + 1}"
+                    job = Job(f"{slug} ({pkg} {idx + 1}/{len(shards)}, {len(shard)} tests)", work_dir, slug,
+                              cwd=pkg_dir, weight=shard_weight(shard, known))
+                    job.command = gotestsum_binary_command(gotestsum, job, go, imp, binary, go_flags, run_pattern(shard), cover)
+                    jobs.append(job)
+        if plain_in_group:
+            job = Job(f"{name} ({', '.join(plain_in_group)})", work_dir, name)
+            owed = go_list(go, plain_in_group, context) if tag_only else plain_in_group
+            job.command = gotestsum_command(gotestsum, job, go_flags, whole_packages(job, owed), plain_in_group, cover)
             jobs.append(job)
 
     # List a split package before starting anything: the listing compiles the
@@ -486,18 +609,41 @@ def build_jobs(layout: Layout, only: str | None, go: list[str], gotestsum: list[
             continue
         import_path = go_list(go, [package], context)[0]
         known = weights.get(import_path, PackageWeights())
-        names = tag_only_tests(go, tag_only, import_path, context) if tag_only else list_tests(go, go_flags, package)
+        use_binary = tag_only is None and sub_shards > 1
+        if use_binary:
+            slug_base = package.strip("./").replace("/", "-")
+            binary, pkg_dir = _compile_test_binary(go, go_flags, package, work_dir / f"{slug_base}.test", cover)
+            names = _list_binary_tests(binary, package)
+        else:
+            binary, pkg_dir = None, None
+            names = tag_only_tests(go, tag_only, import_path, context) if tag_only else list_tests(go, go_flags, package)
         shards = plan(names, known.tests, count, known.default_seconds)
         for index in slots:
             slot = layout.split_slot(package, index)
             if index >= len(shards):
                 print(f"test-split: {slot} has no tests in this plan", flush=True)
                 continue
-            job = Job(f"{slot} ({package} slice {index + 1}/{len(shards)}, {len(shards[index])} tests)", work_dir, slot)
-            job.command = gotestsum_command(gotestsum, job, go_flags, ["-run", run_pattern(shards[index])], [package], cover)
-            if tag_only:
-                job.expected[import_path] = shards[index]
-            jobs.append(job)
+            if use_binary and sub_shards > 1:
+                sub = plan(shards[index], known.tests, sub_shards, known.default_seconds)
+                for s_idx, piece in enumerate(sub):
+                    slug = f"{slot}-s{s_idx + 1}"
+                    job = Job(f"{slug} ({package} {index + 1}/{len(shards)}.{s_idx + 1}/{len(sub)}, {len(piece)} tests)",
+                              work_dir, slug, cwd=pkg_dir, weight=shard_weight(piece, known))
+                    job.command = gotestsum_binary_command(gotestsum, job, go, import_path, binary, go_flags, run_pattern(piece), cover)
+                    jobs.append(job)
+            elif use_binary:
+                job = Job(f"{slot} ({package} slice {index + 1}/{len(shards)}, {len(shards[index])} tests)",
+                          work_dir, slot, cwd=pkg_dir, weight=shard_weight(shards[index], known))
+                job.command = gotestsum_binary_command(gotestsum, job, go, import_path, binary, go_flags, run_pattern(shards[index]), cover)
+                jobs.append(job)
+            else:
+                job = Job(f"{slot} ({package} slice {index + 1}/{len(shards)}, {len(shards[index])} tests)", work_dir, slot)
+                job.command = gotestsum_command(gotestsum, job, go_flags, ["-run", run_pattern(shards[index])], [package], cover)
+                if tag_only:
+                    job.expected[import_path] = shards[index]
+                jobs.append(job)
+    if len(jobs) > 1 and any(job.weight > 0 for job in jobs):
+        jobs.sort(key=lambda j: -j.weight)
     return jobs
 
 
@@ -536,7 +682,14 @@ def run(args: argparse.Namespace) -> int:
     layout = Layout(args.split, args.group)
     weights = load_weights(Path(args.weights) if args.weights else None)
     cover = args.coverprofile is not None
-    jobs = build_jobs(layout, args.only, go, gotestsum, list(args.go_flags), args.packages, weights, work_dir, cover, args.tag_only)
+    sub_splits: dict[str, int] = {}
+    for spec in args.sub_split:
+        pkg, _, cnt = spec.partition("=")
+        if not pkg or int(cnt) < 1:
+            raise ValueError(f"bad --sub-split {spec!r}; want PKG=N")
+        sub_splits[pkg] = int(cnt)
+    jobs = build_jobs(layout, args.only, go, gotestsum, list(args.go_flags), args.packages, weights, work_dir, cover,
+                      args.tag_only, sub_shards=args.sub_shards, sub_splits=sub_splits)
     if args.require_tests and not jobs:
         print(f"test-split: slot {args.only or '(all)'} planned no tests; refusing to pass on nothing", file=sys.stderr)
         return 1
@@ -679,6 +832,10 @@ def main() -> int:
                             help="run only the tests that files built with -tags=TAG add to each package")
     run_parser.add_argument("--require-tests", action="store_true",
                             help="fail a slot that plans no process, or whose processes pass without running the tests they owe")
+    run_parser.add_argument("--sub-shards", type=int, default=1, metavar="N",
+                            help="fan a split slot into N concurrent local processes using a precompiled test binary")
+    run_parser.add_argument("--sub-split", action="append", default=[], metavar="PKG=N",
+                            help="fan one package inside a group slot into N concurrent local processes")
     run_parser.add_argument("go_flags", nargs=argparse.REMAINDER, help="-- then go test flags")
 
     slots_parser = sub.add_parser("slots", help="print the slot names as a JSON array (the CI matrix)")
