@@ -504,11 +504,11 @@ test-acceptance-cover: check-test-tiers build-cover ## Acceptance journeys throu
 # cannot turn the tier green with "no tests to run".
 test-acceptance-run:
 	@test -x "$(ACCEPTANCE_OX_BIN)" || { echo "ERROR: acceptance binary missing: $(ACCEPTANCE_OX_BIN)"; exit 1; }
-	@listed=$$($(GO) test -tags=integration -race ./cmd/ox -list '.'); \
+	@listed=$$($(GO) test -tags=integration -race $(if $(strip $(ACCEPTANCE_GO_COVER_DIR)),-covermode=atomic,) ./cmd/ox -list '.'); \
 	 for required in $(ACCEPTANCE_INTEGRATION_TESTS); do \
 	   printf '%s\n' "$$listed" | grep -Fx "$$required" >/dev/null || { echo "ERROR: required acceptance test missing: $$required"; exit 1; }; \
 	 done
-	@listed=$$($(GO) test -tags=slow -race ./cmd/ox -list '.'); \
+	@listed=$$($(GO) test -tags=slow -race $(if $(strip $(ACCEPTANCE_GO_COVER_DIR)),-covermode=atomic,) ./cmd/ox -list '.'); \
 	 for required in $(ACCEPTANCE_SLOW_TESTS); do \
 	   printf '%s\n' "$$listed" | grep -Fx "$$required" >/dev/null || { echo "ERROR: required acceptance test missing: $$required"; exit 1; }; \
 	 done

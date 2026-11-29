@@ -406,8 +406,8 @@ def _list_binary_tests(binary: Path, package: str) -> list[str]:
 
 
 def _shard_binary(binary: Path, work_dir: Path, slug: str) -> Path:
-    """Hardlink a compiled test binary to a per-shard path so os.Executable() is unique."""
-    target = (work_dir / f"{slug}.bin").resolve()
+    """Hardlink a compiled test binary to a per-shard .test path so os.Executable() is unique."""
+    target = (work_dir / f"{slug}.test").resolve()
     if target.exists():
         target.unlink()
     os.link(binary.resolve(), target)

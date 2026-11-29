@@ -21,6 +21,8 @@ env:
   # download then costs one minute, not ten, before the job carries on
   # without the cache.
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+  # Reduce GC churn during allocation-heavy -race tests on high-memory runners.
+  GOGC: '400'
   # The full tier runs on Trunk's merge-queue candidates (pull_requests from
   # trunk-merge/* branches) and on every push to main. An author's own PR
   # pushes get the fast tier.
